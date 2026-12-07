@@ -9,10 +9,15 @@ class GyropadAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
-    fun tap(x: Float, y: Float, durationMs: Long = 90L) {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
-        dispatchGesture(gesture, null, null)
+    fun tap(x: Float, y: Float, durationMs: Long = 90L): Boolean {
+    val path = Path().apply { moveTo(x, y) }
+    val gesture = GestureDescription.Builder()
+        .addStroke(
+            GestureDescription.StrokeDescription(path, 0, durationMs)
+        )
+        .build()
+
+    return dispatchGesture(gesture, null, null) 
     }
 
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 120L) {
