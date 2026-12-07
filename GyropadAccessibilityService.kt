@@ -10,12 +10,15 @@ class GyropadAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     fun tap(x: Float, y: Float, durationMs: Long = 90L): Boolean {
-    val path = Path().apply { moveTo(x, y) }
+    val path = Path().apply {
+        moveTo(x, y)
+    }
+
     val gesture = GestureDescription.Builder()
         .addStroke(
             GestureDescription.StrokeDescription(path, 0, durationMs)
         )
-        .build()
+        .build() 
 
     return dispatchGesture(gesture, null, null) 
     }
