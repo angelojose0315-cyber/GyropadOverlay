@@ -2,7 +2,9 @@ package com.gyropad.overlay
 
 import android.app.Service
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
@@ -16,11 +18,13 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class OverlayService : Service(), SensorEventListener {
     private lateinit var wm: WindowManager
@@ -33,23 +37,52 @@ class OverlayService : Service(), SensorEventListener {
     private var editing = false
     private var serviceDestroyed = false
     private var gyroOn = false
-    private var sizeDp = 54
-    private var opacity = 60
     private var sensitivity = 100
     private var lastGyro = 0L
     private var screenW = 0
     private var screenH = 0
-    private var saved = Settings(54, 60, 100, emptyMap())
+    private var selectedKey = "a"
     private var editPanel: View? = null
+    private var sizeSeek: SeekBar? = null
+    private var alphaSeek: SeekBar? = null
+    private var sizeValue: TextView? = null
+    private var alphaValue: TextView? = null
 
-    private data class Settings(
-        val size: Int,
-        val opacity: Int,
-        val sensitivity: Int,
-        val positions: Map<String, Pair<Int, Int>>
+    private data class Style(val sizeDp: Int, val opacity: Int)
+    private data class Snapshot(
+        val styles: Map<String, Style>,
+        val positions: Map<String, Pair<Int, Int>>,
+        val sensitivity: Int
+    )
+
+    private val styles = linkedMapOf<String, Style>()
+    private var saved = Snapshot(emptyMap(), emptyMap(), 100)
+
+    private val controlNames = linkedMapOf(
+        "lt" to "LT", "lb" to "LB", "rt" to "RT", "rb" to "RB",
+        "select" to "SELECT", "start" to "START",
+        "up" to "D-pad Up", "down" to "D-pad Down",
+        "left" to "D-pad Left", "right" to "D-pad Right",
+        "lstick" to "Left joystick", "aim" to "Aim / Swipe",
+        "y" to "Y", "x" to "X", "b" to "B", "a" to "A", "r3" to "R3",
+        "gyro" to "Gyro button", "edit" to "Edit button"
     )
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun defaultStyle(key: String) = when (key) {
+        "aim" -> Style(180, 45)
+        "edit" -> Style(76, 65)
+        "gyro" -> Style(90, 65)
+        "select", "start" -> Style(72, 60)
+        "lstick" -> Style(112, 55)
+        else -> Style(54, 60)
+    }
+    private fun style(key: String) = styles.getOrPut(key) {
+        Style(
+            prefs.getInt("${key}_size", defaultStyle(key).sizeDp).coerceIn(28, 220),
+            prefs.getInt("${key}_opacity", defaultStyle(key).opacity).coerceIn(5, 100)
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -57,8 +90,6 @@ class OverlayService : Service(), SensorEventListener {
         sensors = getSystemService(SENSOR_SERVICE) as SensorManager
         screenW = resources.displayMetrics.widthPixels
         screenH = resources.displayMetrics.heightPixels
-        sizeDp = prefs.getInt("size", 54).coerceIn(36, 100)
-        opacity = prefs.getInt("opacity", 60).coerceIn(10, 100)
         sensitivity = prefs.getInt("sensitivity", 100).coerceIn(25, 300)
         buildControls()
         saved = snapshot()
@@ -67,27 +98,29 @@ class OverlayService : Service(), SensorEventListener {
         }
     }
 
-    private fun snapshot(): Settings = Settings(
-        sizeDp, opacity, sensitivity,
-        layouts.mapValues { it.value.x to it.value.y }
+    private fun snapshot() = Snapshot(
+        styles.toMap(),
+        layouts.mapValues { it.value.x to it.value.y },
+        sensitivity
     )
 
     private fun persist() {
-        val e = prefs.edit()
-            .putInt("size", sizeDp)
-            .putInt("opacity", opacity)
-            .putInt("sensitivity", sensitivity)
+        val e = prefs.edit().putInt("sensitivity", sensitivity)
+        styles.forEach { (key, s) ->
+            e.putInt("${key}_size", s.sizeDp)
+            e.putInt("${key}_opacity", s.opacity)
+        }
         layouts.forEach { (key, p) ->
             e.putInt("${key}_x", p.x).putInt("${key}_y", p.y)
         }
         e.apply()
         saved = snapshot()
-        Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Layout saved", Toast.LENGTH_SHORT).show()
     }
 
-    private fun restore(s: Settings) {
-        sizeDp = s.size
-        opacity = s.opacity
+    private fun restore(s: Snapshot) {
+        styles.clear()
+        styles.putAll(s.styles)
         sensitivity = s.sensitivity
         s.positions.forEach { (key, xy) ->
             layouts[key]?.let { p ->
@@ -96,27 +129,25 @@ class OverlayService : Service(), SensorEventListener {
                 views[key]?.let { v -> try { wm.updateViewLayout(v, p) } catch (_: Exception) {} }
             }
         }
-        resizeControls()
-        refreshBackgrounds()
+        styles.keys.toList().forEach { updateControlStyle(it) }
+        updateEditorSliders()
     }
 
-    private fun controlBg(): GradientDrawable = GradientDrawable().apply {
-        setColor(Color.argb((opacity * 2.35f).toInt().coerceIn(20, 235), 25, 27, 31))
-        cornerRadius = dp(50).toFloat()
+    private fun backgroundFor(key: String): GradientDrawable {
+        val alpha = (style(key).opacity * 2.35f).toInt().coerceIn(12, 235)
+        return GradientDrawable().apply {
+            setColor(Color.argb(alpha, 25, 27, 31))
+            cornerRadius = dp(if (key == "aim") 16 else 60).toFloat()
+        }
     }
 
-    private fun panelBg(): GradientDrawable = GradientDrawable().apply {
-        setColor(Color.argb(245, 24, 26, 30))
-        cornerRadius = dp(14).toFloat()
-    }
-
-    private fun label(text: String, textSize: Float = 13f): TextView =
+    private fun label(key: String, text: String, textSize: Float = 13f): TextView =
         TextView(this).apply {
             this.text = text
             this.textSize = textSize
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = controlBg()
+            background = backgroundFor(key)
         }
 
     private fun add(key: String, view: View, x: Int, y: Int, width: Int, height: Int) {
@@ -135,6 +166,7 @@ class OverlayService : Service(), SensorEventListener {
         views[key] = view
         layouts[key] = p
         wm.addView(view, p)
+        updateControlStyle(key)
     }
 
     private fun installDrag(key: String, view: View) {
@@ -166,33 +198,136 @@ class OverlayService : Service(), SensorEventListener {
     }
 
     private fun addButton(key: String, text: String, x: Int, y: Int) {
-        val v = label(text)
-        val d = dp(sizeDp)
+        val v = label(key, text)
         v.setOnClickListener {
             if (editing) return@setOnClickListener
-            val xy = IntArray(2)
-            v.getLocationOnScreen(xy)
-            val tx = xy[0] + v.width / 2f
-            val ty = xy[1] + v.height / 2f
-            try { wm.removeView(v) } catch (_: Exception) {}
-            handler.postDelayed({
-                GyropadAccessibilityService.instance?.tap(tx, ty)
-                val p = layouts[key]
-                if (p != null && !serviceDestroyed) try { wm.addView(v, p) } catch (_: Exception) {}
-            }, 75)
+            if (key == "edit") {
+                openEditMode()
+            } else if (key == "gyro") {
+                gyroOn = !gyroOn
+                v.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
+                Toast.makeText(this, if (gyroOn) "Gyro enabled" else "Gyro disabled", Toast.LENGTH_SHORT).show()
+            } else {
+                val xy = IntArray(2)
+                v.getLocationOnScreen(xy)
+                val tx = xy[0] + v.width / 2f
+                val ty = xy[1] + v.height / 2f
+                try { wm.removeView(v) } catch (_: Exception) {}
+                handler.postDelayed({
+                    GyropadAccessibilityService.instance?.tap(tx, ty)
+                    val p = layouts[key]
+                    if (p != null && !serviceDestroyed) try { wm.addView(v, p) } catch (_: Exception) {}
+                }, 75)
+            }
         }
         installDrag(key, v)
+        val d = dp(style(key).sizeDp)
         add(key, v, x, y, d, d)
+    }
+
+    private inner class JoystickView : View(this) {
+        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(100, 210, 215, 225)
+            style = Paint.Style.FILL
+        }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(180, 235, 238, 245)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
+        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(220, 65, 145, 230)
+            style = Paint.Style.FILL
+        }
+        private var knobX = 0f
+        private var knobY = 0f
+        private var dragging = false
+        private var downX = 0f
+        private var downY = 0f
+        private var originX = 0
+        private var originY = 0
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = (minOf(width, height) * 0.43f)
+            canvas.drawCircle(cx, cy, radius, basePaint)
+            canvas.drawCircle(cx, cy, radius, ringPaint)
+            val kx = if (dragging) knobX else cx
+            val ky = if (dragging) knobY else cy
+            canvas.drawCircle(kx, ky, radius * 0.43f, knobPaint)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val p = layouts["lstick"] ?: return false
+            if (editing) {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX; downY = event.rawY
+                        originX = p.x; originY = p.y
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        p.x = (originX + (event.rawX - downX).toInt()).coerceIn(0, (screenW - width).coerceAtLeast(0))
+                        p.y = (originY + (event.rawY - downY).toInt()).coerceIn(0, (screenH - height).coerceAtLeast(0))
+                        try { wm.updateViewLayout(this, p) } catch (_: Exception) {}
+                        return true
+                    }
+                    else -> return true
+                }
+            }
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxR = minOf(width, height) * 0.34f
+            when (event.action) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    dragging = true
+                    var dx = event.x - cx
+                    var dy = event.y - cy
+                    val dist = hypot(dx, dy)
+                    if (dist > maxR) {
+                        dx = dx / dist * maxR
+                        dy = dy / dist * maxR
+                    }
+                    knobX = cx + dx
+                    knobY = cy + dy
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        val dx = knobX - cx
+                        val dy = knobY - cy
+                        val nx = dx / maxR
+                        val ny = dy / maxR
+                        val startX = p.x + cx
+                        val startY = p.y + cy
+                        val endX = (startX + nx * dp(95)).coerceIn(0f, screenW.toFloat())
+                        val endY = (startY + ny * dp(95)).coerceIn(0f, screenH.toFloat())
+                        if (abs(nx) > 0.12f || abs(ny) > 0.12f) {
+                            GyropadAccessibilityService.instance?.swipe(startX, startY, endX, endY, 180)
+                        }
+                    }
+                    dragging = false
+                    knobX = cx; knobY = cy
+                    invalidate()
+                    return true
+                }
+            }
+            return true
+        }
+    }
+
+    private fun addJoystick() {
+        val v = JoystickView()
+        val d = dp(style("lstick").sizeDp)
+        add("lstick", v, dp(225), screenH - dp(155), d, d)
     }
 
     private fun addAimPad() {
         val key = "aim"
-        val v = label("AIM / SWIPE", 12f).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.argb((opacity * 1.65f).toInt().coerceIn(15, 165), 25, 27, 31))
-                cornerRadius = dp(16).toFloat()
-            }
-        }
+        val v = label(key, "AIM / SWIPE", 12f)
         var sx = 0f
         var sy = 0f
         var dragDownX = 0f
@@ -204,10 +339,8 @@ class OverlayService : Service(), SensorEventListener {
                 val p = layouts[key] ?: return@setOnTouchListener true
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        dragDownX = e.rawX
-                        dragDownY = e.rawY
-                        dragOriginX = p.x
-                        dragOriginY = p.y
+                        dragDownX = e.rawX; dragDownY = e.rawY
+                        dragOriginX = p.x; dragOriginY = p.y
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
@@ -229,7 +362,8 @@ class OverlayService : Service(), SensorEventListener {
                 }
             }
         }
-        add(key, v, screenW - dp(310), screenH / 2 - dp(60), dp(180), dp(120))
+        val s = style(key)
+        add(key, v, screenW - dp(220), screenH / 2 - dp(60), dp(s.sizeDp), dp((s.sizeDp * 0.66f).toInt()))
     }
 
     private fun buildControls() {
@@ -239,13 +373,11 @@ class OverlayService : Service(), SensorEventListener {
         addButton("rb", "RB", screenW - dp(74), dp(12))
         addButton("select", "SELECT", screenW / 2 - dp(92), dp(14))
         addButton("start", "START", screenW / 2 + dp(16), dp(14))
-
         addButton("up", "↑", dp(100), screenH - dp(180))
         addButton("left", "←", dp(44), screenH - dp(124))
         addButton("right", "→", dp(156), screenH - dp(124))
         addButton("down", "↓", dp(100), screenH - dp(68))
-        addButton("lstick", "L", dp(225), screenH - dp(145))
-
+        addJoystick()
         val rx = screenW - dp(170)
         val ry = screenH - dp(185)
         addButton("y", "Y", rx + dp(55), ry)
@@ -254,34 +386,19 @@ class OverlayService : Service(), SensorEventListener {
         addButton("a", "A", rx + dp(55), ry + dp(110))
         addButton("r3", "R3", screenW - dp(90), screenH / 2 + dp(90))
         addAimPad()
-
-        val edit = label("EDIT", 12f)
-        edit.setOnClickListener { if (!editing) openEditMode() else closeEditMode() }
-        add("edit", edit, screenW / 2 - dp(38), dp(72), dp(76), dp(38))
-
-        val gyro = label("GYRO: OFF", 11f)
-        gyro.setOnClickListener {
-            if (!editing) {
-                gyroOn = !gyroOn
-                gyro.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
-                Toast.makeText(this, if (gyroOn) "Gyro enabled" else "Gyro disabled", Toast.LENGTH_SHORT).show()
-            }
-        }
-        add("gyro", gyro, screenW / 2 - dp(45), dp(118), dp(90), dp(34))
+        addButton("edit", "EDIT", screenW / 2 - dp(38), dp(72))
+        addButton("gyro", "GYRO: OFF", screenW / 2 - dp(45), dp(118))
     }
 
     private fun openEditMode() {
         editing = true
-        views["edit"]?.let { (it as TextView).text = "CLOSE EDIT" }
         showEditPanel()
-        Toast.makeText(this, "Drag controls to move them", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Select a control, then drag it or adjust its settings", Toast.LENGTH_SHORT).show()
     }
 
     private fun closeEditMode() {
         editing = false
         removeEditPanel()
-        views["edit"]?.let { (it as TextView).text = "EDIT" }
-        refreshBackgrounds()
     }
 
     private fun showEditPanel() {
@@ -289,63 +406,109 @@ class OverlayService : Service(), SensorEventListener {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = panelBg()
+            background = GradientDrawable().apply {
+                setColor(Color.argb(248, 24, 26, 30))
+                cornerRadius = dp(14).toFloat()
+            }
         }
         val heading = TextView(this).apply {
-            text = "GYROPAD CUSTOMIZE"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            gravity = Gravity.CENTER
+            text = "CUSTOMIZE EACH CONTROL"
+            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
         }
         panel.addView(heading)
-        addSlider(panel, "Button size", 36, 100, sizeDp) {
-            sizeDp = it
-            resizeControls()
+        val scroll = HorizontalScrollView(this)
+        val choices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controlNames.forEach { (key, name) ->
+            choices.addView(panelButton(name) {
+                selectedKey = key
+                updateEditorSliders()
+            }, LinearLayout.LayoutParams(dp(104), dp(42)))
         }
-        addSlider(panel, "Transparency", 10, 100, opacity) {
-            opacity = it
-            refreshBackgrounds()
+        scroll.addView(choices)
+        panel.addView(scroll)
+        val selected = TextView(this).apply {
+            tag = "selected_label"
+            setTextColor(Color.WHITE); textSize = 12f
+            text = "Selected: ${controlNames[selectedKey]}"
         }
-        addSlider(panel, "Right-stick sensitivity", 25, 300, sensitivity) {
-            sensitivity = it
+        panel.addView(selected)
+        sizeValue = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f }
+        panel.addView(sizeValue)
+        sizeSeek = SeekBar(this).apply {
+            max = 192
+            setOnSeekBarChangeListener(sliderListener { value ->
+                val old = style(selectedKey)
+                styles[selectedKey] = old.copy(sizeDp = value + 28)
+                updateControlStyle(selectedKey)
+                updateEditorSliders()
+            })
         }
+        panel.addView(sizeSeek)
+        alphaValue = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f }
+        panel.addView(alphaValue)
+        alphaSeek = SeekBar(this).apply {
+            max = 95
+            setOnSeekBarChangeListener(sliderListener { value ->
+                val old = style(selectedKey)
+                styles[selectedKey] = old.copy(opacity = value + 5)
+                updateControlStyle(selectedKey)
+                updateEditorSliders()
+            })
+        }
+        panel.addView(alphaSeek)
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        buttons.addView(panelButton("SAVE") { persist(); closeEditMode() }, LinearLayout.LayoutParams(0, dp(42), 1f))
-        buttons.addView(panelButton("CANCEL") { restore(saved); closeEditMode() }, LinearLayout.LayoutParams(0, dp(42), 1f))
+        buttons.addView(panelButton("SAVE") { persist(); closeEditMode() }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        buttons.addView(panelButton("CANCEL") { restore(saved); closeEditMode() }, LinearLayout.LayoutParams(0, dp(44), 1f))
         panel.addView(buttons)
         editPanel = panel
         val p = WindowManager.LayoutParams(
-            dp(270), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(310), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-        }
+        ).apply { gravity = Gravity.CENTER }
         wm.addView(panel, p)
+        updateEditorSliders()
     }
 
-    private fun addSlider(parent: LinearLayout, title: String, min: Int, max: Int, current: Int, changed: (Int) -> Unit) {
-        val label = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            text = "$title: $current"
+    private fun sliderListener(changed: (Int) -> Unit) =
+        object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) changed(progress)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
         }
-        parent.addView(label)
-        val seek = SeekBar(this).apply {
-            this.max = max - min
-            progress = current - min
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = min + progress
-                    label.text = "$title: $value"
-                    changed(value)
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
+
+    private fun updateEditorSliders() {
+        val s = style(selectedKey)
+        sizeValue?.text = "Size: ${s.sizeDp} dp"
+        alphaValue?.text = "Transparency: ${s.opacity}%"
+        sizeSeek?.let { if (it.progress != s.sizeDp - 28) it.progress = s.sizeDp - 28 }
+        alphaSeek?.let { if (it.progress != s.opacity - 5) it.progress = s.opacity - 5 }
+        (editPanel as? LinearLayout)?.let { root ->
+            findSelectedLabel(root)?.text = "Selected: ${controlNames[selectedKey]}"
         }
-        parent.addView(seek)
+    }
+
+    private fun findSelectedLabel(root: LinearLayout): TextView? {
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child is TextView && child.tag == "selected_label") return child
+        }
+        return null
+    }
+
+    private fun updateControlStyle(key: String) {
+        val view = views[key] ?: return
+        val s = style(key)
+        val p = layouts[key] ?: return
+        val width = if (key == "aim") dp(s.sizeDp) else dp(s.sizeDp)
+        val height = if (key == "aim") dp((s.sizeDp * 0.66f).toInt()) else dp(s.sizeDp)
+        p.width = width; p.height = height
+        if (view !is JoystickView) view.background = backgroundFor(key)
+        try { wm.updateViewLayout(view, p) } catch (_: Exception) {}
+        view.invalidate()
     }
 
     private fun panelButton(text: String, action: () -> Unit): TextView =
@@ -353,37 +516,19 @@ class OverlayService : Service(), SensorEventListener {
             this.text = text
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            textSize = 12f
+            textSize = 11f
+            setPadding(dp(5), 0, dp(5), 0)
+            background = GradientDrawable().apply {
+                setColor(Color.argb(180, 65, 70, 80))
+                cornerRadius = dp(8).toFloat()
+            }
             setOnClickListener { action() }
         }
 
     private fun removeEditPanel() {
         editPanel?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         editPanel = null
-    }
-
-    private fun resizeControls() {
-        views.forEach { (key, view) ->
-            if (key == "aim" || key == "edit") return@forEach
-            val p = layouts[key] ?: return@forEach
-            val d = dp(sizeDp)
-            p.width = d
-            p.height = d
-            try { wm.updateViewLayout(view, p) } catch (_: Exception) {}
-        }
-    }
-
-    private fun refreshBackgrounds() {
-        views.forEach { (key, view) ->
-            if (key == "aim") {
-                view.background = GradientDrawable().apply {
-                    setColor(Color.argb((opacity * 1.65f).toInt().coerceIn(15, 165), 25, 27, 31))
-                    cornerRadius = dp(16).toFloat()
-                }
-            } else if (key != "edit") {
-                view.background = controlBg()
-            }
-        }
+        sizeSeek = null; alphaSeek = null; sizeValue = null; alphaValue = null
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -416,8 +561,7 @@ class OverlayService : Service(), SensorEventListener {
         sensors.unregisterListener(this)
         removeEditPanel()
         views.values.toList().forEach { try { wm.removeView(it) } catch (_: Exception) {} }
-        views.clear()
-        layouts.clear()
+        views.clear(); layouts.clear()
         super.onDestroy()
     }
 }
