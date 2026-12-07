@@ -15,6 +15,10 @@ jobs:
       - name: Extract Android project
         run: unzip -o GyropadOverlay_Phone_Build.zip
 
+      - name: Apply redesigned overlay
+        run: |
+          cp OverlayService.kt GyropadOverlay/app/src/main/java/com/gyropad/overlay/OverlayService.kt
+
         
       - name: Add Android overlay permission
         run: |
