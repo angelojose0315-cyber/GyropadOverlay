@@ -38,6 +38,7 @@ class OverlayService : Service(), SensorEventListener {
     private var serviceDestroyed = false
     private var gyroOn = false
     private var sensitivity = 100
+    private var aimSensitivity = 100
     private var lastGyro = 0L
     private var screenW = 0
     private var screenH = 0
@@ -47,12 +48,15 @@ class OverlayService : Service(), SensorEventListener {
     private var alphaSeek: SeekBar? = null
     private var sizeValue: TextView? = null
     private var alphaValue: TextView? = null
+    private var aimSensitivitySeek: SeekBar? = null
+    private var aimSensitivityValue: TextView? = null
 
     private data class Style(val sizeDp: Int, val opacity: Int)
     private data class Snapshot(
         val styles: Map<String, Style>,
         val positions: Map<String, Pair<Int, Int>>,
-        val sensitivity: Int
+        val sensitivity: Int,
+        val aimSensitivity: Int
     )
 
     private val styles = linkedMapOf<String, Style>()
@@ -91,6 +95,7 @@ class OverlayService : Service(), SensorEventListener {
         screenW = resources.displayMetrics.widthPixels
         screenH = resources.displayMetrics.heightPixels
         sensitivity = prefs.getInt("sensitivity", 100).coerceIn(25, 300)
+        aimSensitivity = prefs.getInt("aim_sensitivity", 100).coerceIn(25, 300)
         buildControls()
         saved = snapshot()
         sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
@@ -101,11 +106,14 @@ class OverlayService : Service(), SensorEventListener {
     private fun snapshot() = Snapshot(
         styles.toMap(),
         layouts.mapValues { it.value.x to it.value.y },
-        sensitivity
+        sensitivity,
+        aimSensitivity
     )
 
     private fun persist() {
-        val e = prefs.edit().putInt("sensitivity", sensitivity)
+        val e = prefs.edit()
+            .putInt("sensitivity", sensitivity)
+            .putInt("aim_sensitivity", aimSensitivity)
         styles.forEach { (key, s) ->
             e.putInt("${key}_size", s.sizeDp)
             e.putInt("${key}_opacity", s.opacity)
@@ -122,6 +130,7 @@ class OverlayService : Service(), SensorEventListener {
         styles.clear()
         styles.putAll(s.styles)
         sensitivity = s.sensitivity
+        aimSensitivity = s.aimSensitivity
         s.positions.forEach { (key, xy) ->
             layouts[key]?.let { p ->
                 p.x = xy.first
@@ -355,7 +364,10 @@ class OverlayService : Service(), SensorEventListener {
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; true }
                     MotionEvent.ACTION_UP -> {
-                        GyropadAccessibilityService.instance?.swipe(sx, sy, e.rawX, e.rawY, 130)
+                        val factor = aimSensitivity / 100f
+                        val endX = (sx + (e.rawX - sx) * factor).coerceIn(0f, screenW.toFloat())
+                        val endY = (sy + (e.rawY - sy) * factor).coerceIn(0f, screenH.toFloat())
+                        GyropadAccessibilityService.instance?.swipe(sx, sy, endX, endY, 130)
                         true
                     }
                     else -> true
@@ -456,6 +468,21 @@ class OverlayService : Service(), SensorEventListener {
             })
         }
         panel.addView(alphaSeek)
+
+        aimSensitivityValue = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+        }
+        panel.addView(aimSensitivityValue)
+        aimSensitivitySeek = SeekBar(this).apply {
+            max = 275
+            setOnSeekBarChangeListener(sliderListener { value ->
+                aimSensitivity = value + 25
+                updateEditorSliders()
+            })
+        }
+        panel.addView(aimSensitivitySeek)
+
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         buttons.addView(panelButton("SAVE") { persist(); closeEditMode() }, LinearLayout.LayoutParams(0, dp(44), 1f))
         buttons.addView(panelButton("CANCEL") { restore(saved); closeEditMode() }, LinearLayout.LayoutParams(0, dp(44), 1f))
@@ -486,6 +513,10 @@ class OverlayService : Service(), SensorEventListener {
         alphaValue?.text = "Transparency: ${s.opacity}%"
         sizeSeek?.let { if (it.progress != s.sizeDp - 28) it.progress = s.sizeDp - 28 }
         alphaSeek?.let { if (it.progress != s.opacity - 5) it.progress = s.opacity - 5 }
+        aimSensitivityValue?.text = "AIM swipe sensitivity: ${aimSensitivity}%"
+        aimSensitivitySeek?.let {
+            if (it.progress != aimSensitivity - 25) it.progress = aimSensitivity - 25
+        }
         (editPanel as? LinearLayout)?.let { root ->
             findSelectedLabel(root)?.text = "Selected: ${controlNames[selectedKey]}"
         }
@@ -529,6 +560,7 @@ class OverlayService : Service(), SensorEventListener {
         editPanel?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         editPanel = null
         sizeSeek = null; alphaSeek = null; sizeValue = null; alphaValue = null
+        aimSensitivitySeek = null; aimSensitivityValue = null
     }
 
     override fun onSensorChanged(event: SensorEvent) {
