@@ -31,6 +31,7 @@ class OverlayService : Service(), SensorEventListener {
     private val prefs by lazy { getSharedPreferences("gyropad", MODE_PRIVATE) }
 
     private var editing = false
+    private var serviceDestroyed = false
     private var gyroOn = false
     private var sizeDp = 54
     private var opacity = 60
@@ -177,7 +178,7 @@ class OverlayService : Service(), SensorEventListener {
             handler.postDelayed({
                 GyropadAccessibilityService.instance?.tap(tx, ty)
                 val p = layouts[key]
-                if (p != null && !isDestroyed) try { wm.addView(v, p) } catch (_: Exception) {}
+                if (p != null && !serviceDestroyed) try { wm.addView(v, p) } catch (_: Exception) {}
             }, 75)
         }
         installDrag(key, v)
@@ -194,14 +195,24 @@ class OverlayService : Service(), SensorEventListener {
         }
         var sx = 0f
         var sy = 0f
+        var dragDownX = 0f
+        var dragDownY = 0f
+        var dragOriginX = 0
+        var dragOriginY = 0
         v.setOnTouchListener { _, e ->
             if (editing) {
                 val p = layouts[key] ?: return@setOnTouchListener true
                 when (e.action) {
-                    MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; true }
+                    MotionEvent.ACTION_DOWN -> {
+                        dragDownX = e.rawX
+                        dragDownY = e.rawY
+                        dragOriginX = p.x
+                        dragOriginY = p.y
+                        true
+                    }
                     MotionEvent.ACTION_MOVE -> {
-                        p.x = (p.x + e.x.toInt()).coerceIn(0, screenW - v.width)
-                        p.y = (p.y + e.y.toInt()).coerceIn(0, screenH - v.height)
+                        p.x = (dragOriginX + (e.rawX - dragDownX).toInt()).coerceIn(0, (screenW - v.width).coerceAtLeast(0))
+                        p.y = (dragOriginY + (e.rawY - dragDownY).toInt()).coerceIn(0, (screenH - v.height).coerceAtLeast(0))
                         try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
                         true
                     }
@@ -401,6 +412,7 @@ class OverlayService : Service(), SensorEventListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        serviceDestroyed = true
         sensors.unregisterListener(this)
         removeEditPanel()
         views.values.toList().forEach { try { wm.removeView(it) } catch (_: Exception) {} }
