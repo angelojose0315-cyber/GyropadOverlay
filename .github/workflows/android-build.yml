@@ -14,6 +14,46 @@ jobs:
 
       - name: Extract Android project
         run: unzip -o GyropadOverlay_Phone_Build.zip
+        
+      - name: Fix accessibility service description
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          xml = Path("GyropadOverlay/app/src/main/res/xml/accessibility_service.xml")
+          content = xml.read_text()
+
+          content, count = re.subn(
+              r'android:description="[^"]*"',
+              'android:description="@string/accessibility_service_description"',
+              content,
+              count=1
+          )
+
+          if count != 1:
+              raise RuntimeError("Could not find accessibility description")
+
+          xml.write_text(content)
+
+          values = Path("GyropadOverlay/app/src/main/res/values")
+          values.mkdir(parents=True, exist_ok=True)
+
+          (values / "gyropad_accessibility.xml").write_text(
+              '''<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="accessibility_service_description">Allows Gyropad to send mapped screen taps and swipes when you enable it.</string>
+          </resources>
+          '''
+          )
+          PY
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
 
       - name: Set up Java
         uses: actions/setup-java@v4
