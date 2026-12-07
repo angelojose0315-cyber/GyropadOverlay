@@ -223,10 +223,39 @@ class OverlayService : Service(), SensorEventListener {
                 val ty = xy[1] + v.height / 2f
                 try { wm.removeView(v) } catch (_: Exception) {}
                 handler.postDelayed({
-                    GyropadAccessibilityService.instance?.tap(tx, ty)
-                    val p = layouts[key]
-                    if (p != null && !serviceDestroyed) try { wm.addView(v, p) } catch (_: Exception) {}
-                }, 75)
+    val accessibility = GyropadAccessibilityService.instance
+
+    if (accessibility == null) {
+        Toast.makeText(
+            this,
+            "Accessibility service is not connected!",
+            Toast.LENGTH_LONG
+        ).show()
+
+        val p = layouts[key]
+        if (p != null && !serviceDestroyed) {
+            try { wm.addView(v, p) } catch (_: Exception) {}
+        }
+    } else {
+        val accepted = accessibility.tap(tx, ty)
+
+        if (!accepted) {
+            Toast.makeText(
+                this,
+                "Android rejected the tap gesture",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        // Restore the button after the simulated gesture finishes.
+        handler.postDelayed({
+            val p = layouts[key]
+            if (p != null && !serviceDestroyed) {
+                try { wm.addView(v, p) } catch (_: Exception) {}
+            }
+        }, 180)
+    }
+}, 75)
             }
         }
         installDrag(key, v)
