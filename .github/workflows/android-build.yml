@@ -48,7 +48,6 @@ jobs:
           )
           PY
 
-
       - name: Fix Java and Kotlin compatibility
         run: |
           cat >> GyropadOverlay/app/build.gradle <<'EOF'
@@ -64,13 +63,6 @@ jobs:
               }
           }
           EOF
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
 
       - name: Set up Java
         uses: actions/setup-java@v4
