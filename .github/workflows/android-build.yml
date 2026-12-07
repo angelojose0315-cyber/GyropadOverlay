@@ -48,6 +48,23 @@ jobs:
           )
           PY
 
+
+      - name: Fix Java and Kotlin compatibility
+        run: |
+          cat >> GyropadOverlay/app/build.gradle <<'EOF'
+
+          android {
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOF
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
