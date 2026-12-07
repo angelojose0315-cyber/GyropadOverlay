@@ -14,6 +14,39 @@ jobs:
 
       - name: Extract Android project
         run: unzip -o GyropadOverlay_Phone_Build.zip
+
+        
+      - name: Add Android overlay permission
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest = Path(
+              "GyropadOverlay/app/src/main/AndroidManifest.xml"
+          )
+
+          content = manifest.read_text()
+
+          permission = (
+              '<uses-permission '
+              'android:name="android.permission.SYSTEM_ALERT_WINDOW" />'
+          )
+
+          if "android.permission.SYSTEM_ALERT_WINDOW" not in content:
+              content, count = re.subn(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    ' + permission,
+                  content,
+                  count=1,
+                  flags=re.DOTALL
+              )
+              if count != 1:
+                  raise RuntimeError("Could not locate manifest tag")
+              manifest.write_text(content)
+
+          print("Overlay permission declaration added.")
+          PY
         
       - name: Fix accessibility service description
         run: |
