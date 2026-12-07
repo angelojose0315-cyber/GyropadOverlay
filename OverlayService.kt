@@ -1,126 +1,420 @@
+
 package com.gyropad.overlay
 
 import android.app.Service
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class OverlayService : Service(), SensorEventListener {
+
     private lateinit var wm: WindowManager
-    private lateinit var root: LinearLayout
-    private lateinit var sensorManager: SensorManager
+    private lateinit var sensors: SensorManager
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val views = mutableListOf<View>()
+
     private var gyroOn = false
-    private var invertX = false
-    private var invertY = false
     private var sensitivity = 1.0f
     private var deadzone = 0.08f
-    private var lastX = 0f
-    private var lastY = 0f
-    private var lastAt = 0L
+    private var invertX = false
+    private var invertY = false
+    private var lastGyro = 0L
+
+    private var screenW = 0
+    private var screenH = 0
 
     override fun onCreate() {
         super.onCreate()
+
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
-        buildOverlay()
-        sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.also { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        sensors = getSystemService(SENSOR_SERVICE) as SensorManager
+
+        val display = resources.displayMetrics
+        screenW = display.widthPixels
+        screenH = display.heightPixels
+
+        buildController()
+
+        sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
+            sensors.registerListener(
+                this,
+                it,
+                SensorManager.SENSOR_DELAY_GAME
+            )
+        }
     }
 
-    private fun buildOverlay() {
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(8, 8, 8, 8)
-            setBackgroundColor(0x55000000)
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun panelBackground(): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.argb(105, 18, 18, 18))
+            setStroke(dp(2), Color.rgb(220, 45, 55))
+            cornerRadius = dp(14).toFloat()
         }
-        val header = TextView(this).apply { text = "GYROPAD  ⋮"; setTextColor(-1); textSize = 12f; setPadding(8, 6, 8, 6) }
-        root.addView(header)
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        listOf("A", "B", "X", "Y").forEach { label -> row1.addView(control(label)) }
-        root.addView(row1)
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        listOf("LB", "LT", "RT", "RB").forEach { label -> row2.addView(control(label)) }
-        root.addView(row2)
-        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        listOf("SELECT", "START", "L3", "R3").forEach { label -> row3.addView(control(label)) }
-        root.addView(row3)
-        val row4 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        listOf("↑", "←", "↓", "→").forEach { label -> row4.addView(control(label)) }
-        root.addView(row4)
-        val aim = TextView(this).apply {
-            text = "AIM PAD · swipe here"; setTextColor(-1); textSize = 11f; gravity = Gravity.CENTER
-            setBackgroundColor(0x6655AAFF); setPadding(12, 22, 12, 22)
-            var sx = 0f; var sy = 0f
-            setOnTouchListener { _, e ->
-                when (e.action) {
-                    MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; true }
-                    MotionEvent.ACTION_UP -> {
-                        val service = GyropadAccessibilityService.instance
-                        service?.swipe(sx, sy, e.rawX, e.rawY, 130)
-                        true
-                    }
-                    else -> true
+
+    private fun buttonBackground(): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.argb(155, 25, 25, 25))
+            setStroke(dp(2), Color.rgb(220, 45, 55))
+            cornerRadius = dp(50).toFloat()
+        }
+
+    private fun addWindow(
+        view: View,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int
+    ) {
+        val params = WindowManager.LayoutParams(
+            width,
+            height,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+        }
+
+        wm.addView(view, params)
+        views.add(view)
+    }
+
+    private fun makeLabel(
+        label: String,
+        size: Float = 13f,
+        circular: Boolean = false
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = size
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = buttonBackground()
+            elevation = dp(5).toFloat()
+            if (circular) {
+                background = buttonBackground()
+            }
+        }
+    }
+
+    private fun addButton(
+        label: String,
+        x: Int,
+        y: Int,
+        size: Int = 54
+    ) {
+        val view = makeLabel(label, 13f, true)
+        val width = dp(size)
+        val height = dp(size)
+
+        view.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.alpha = 0.65f
+                    true
                 }
+
+                MotionEvent.ACTION_UP -> {
+                    v.alpha = 1f
+
+                    val location = IntArray(2)
+                    v.getLocationOnScreen(location)
+
+                    val tapX = location[0] + v.width / 2f
+                    val tapY = location[1] + v.height / 2f
+
+                    removeWindow(v)
+
+                    handler.postDelayed({
+                        GyropadAccessibilityService.instance
+                            ?.tap(tapX, tapY)
+
+                        restoreWindow(v, x, y, width, height)
+                    }, 80)
+
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
+                    true
+                }
+
+                else -> true
             }
         }
-        root.addView(aim)
-        root.addView(Button(this).apply { text = "GYRO: OFF / ON"; setOnClickListener { gyroOn = !gyroOn; text = if (gyroOn) "GYRO: ON" else "GYRO: OFF" } })
-        root.addView(Button(this).apply { text = "Hide overlay"; setOnClickListener { stopSelf() } })
-        val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL; x = 8; y = 0 }
-        wm.addView(root, p)
-        header.setOnTouchListener(object : View.OnTouchListener {
-            var startX = 0f; var startY = 0f; var origX = 0; var origY = 0
-            override fun onTouch(v: View, e: MotionEvent): Boolean {
-                when (e.action) {
-                    MotionEvent.ACTION_DOWN -> { startX=e.rawX; startY=e.rawY; origX=p.x; origY=p.y; return true }
-                    MotionEvent.ACTION_MOVE -> { p.x=origX+(startX-e.rawX).toInt(); p.y=origY+(e.rawY-startY).toInt(); wm.updateViewLayout(root,p); return true }
-                }; return true
-            }
-        })
+
+        addWindow(view, x, y, width, height)
     }
 
-    private fun control(label: String): Button = Button(this).apply {
-        text = label; textSize = 9f; minWidth = 0; minimumWidth = 0; setPadding(2, 0, 2, 0)
-        setOnClickListener {
-            // A tap is injected at the overlay button's screen coordinate after the overlay is briefly removed.
-            val xy = IntArray(2); getLocationOnScreen(xy)
-            val x = xy[0] + width / 2f; val y = xy[1] + height / 2f
-            try { wm.removeView(root) } catch (_: Exception) {}
-            root.postDelayed({ GyropadAccessibilityService.instance?.tap(x, y); try { wm.addView(root, (root.layoutParams as WindowManager.LayoutParams)) } catch (_: Exception) {} }, 70)
+    private fun addSwipePad(
+        label: String,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int
+    ) {
+        val view = makeLabel(label, 14f).apply {
+            background = panelBackground()
         }
+
+        var startX = 0f
+        var startY = 0f
+
+        view.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.rawX
+                    startY = event.rawY
+                    view.alpha = 0.7f
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    view.alpha = 1f
+
+                    GyropadAccessibilityService.instance?.swipe(
+                        startX,
+                        startY,
+                        event.rawX,
+                        event.rawY,
+                        140
+                    )
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    view.alpha = 1f
+                    true
+                }
+
+                else -> true
+            }
+        }
+
+        addWindow(view, x, y, dp(width), dp(height))
+    }
+
+    private fun addJoystick(
+        label: String,
+        x: Int,
+        y: Int
+    ) {
+        val size = dp(112)
+        val view = makeLabel(label, 12f, true).apply {
+            background = panelBackground()
+        }
+
+        var startX = 0f
+        var startY = 0f
+
+        view.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.rawX
+                    startY = event.rawY
+                    view.alpha = 0.7f
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    view.alpha = 1f
+
+                    GyropadAccessibilityService.instance?.swipe(
+                        startX,
+                        startY,
+                        event.rawX,
+                        event.rawY,
+                        180
+                    )
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    view.alpha = 1f
+                    true
+                }
+
+                else -> true
+            }
+        }
+
+        addWindow(view, x, y, size, size)
+    }
+
+    private fun removeWindow(view: View) {
+        try {
+            wm.removeView(view)
+            views.remove(view)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restoreWindow(
+        view: View,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int
+    ) {
+        try {
+            addWindow(view, x, y, width, height)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildController() {
+        val w = screenW
+        val h = screenH
+
+        // LEFT SHOULDER BUTTONS
+        addButton("LT", dp(16), dp(12), 58)
+        addButton("LB", dp(84), dp(12), 58)
+
+        // RIGHT SHOULDER BUTTONS
+        addButton("RT", w - dp(142), dp(12), 58)
+        addButton("RB", w - dp(74), dp(12), 58)
+
+        // CENTER MENU
+        addButton("SELECT", w / 2 - dp(95), dp(14), 76)
+        addButton("START", w / 2 + dp(19), dp(14), 76)
+
+        // LEFT DIRECTION PAD
+        addButton("↑", dp(105), h - dp(175), 52)
+        addButton("←", dp(48), h - dp(118), 52)
+        addButton("→", dp(162), h - dp(118), 52)
+        addButton("↓", dp(105), h - dp(61), 52)
+
+        // LEFT ANALOG TOUCH AREA
+        addJoystick(
+            "L-STICK",
+            dp(225),
+            h - dp(145)
+        )
+
+        // RIGHT FACE BUTTONS
+        val rightX = w - dp(170)
+        val rightY = h - dp(185)
+
+        addButton("Y", rightX + dp(55), rightY, 52)
+        addButton("X", rightX, rightY + dp(55), 52)
+        addButton("B", rightX + dp(110), rightY + dp(55), 52)
+        addButton("A", rightX + dp(55), rightY + dp(110), 52)
+
+        // RIGHT ANALOG / AIM TOUCH AREA
+        addSwipePad(
+            "AIM / SWIPE",
+            w - dp(340),
+            h / 2 - dp(65),
+            190,
+            130
+        )
+
+        // RIGHT STICK CLICK
+        addButton("R3", w - dp(90), h / 2 + dp(90), 52)
+
+        // GYRO SWITCH
+        val gyro = makeLabel("GYRO: OFF", 11f)
+        gyro.setOnClickListener {
+            gyroOn = !gyroOn
+            gyro.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
+            gyro.alpha = if (gyroOn) 1f else 0.7f
+        }
+        addWindow(gyro, w / 2 - dp(48), dp(78), dp(96), dp(38))
+
+        // HIDE BUTTON
+        val hide = makeLabel("HIDE", 11f)
+        hide.setOnClickListener {
+            stopSelf()
+        }
+        addWindow(hide, w - dp(76), dp(78), dp(62), dp(38))
+
+        // SMALL TITLE
+        val title = TextView(this).apply {
+            text = "GYROPAD"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = panelBackground()
+        }
+        addWindow(title, dp(16), dp(82), dp(82), dp(34))
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (!gyroOn || event.sensor.type != Sensor.TYPE_GYROSCOPE) return
-        val now = System.currentTimeMillis()
-        if (lastAt != 0L && now - lastAt > 35) {
-            var dx = event.values[1] * sensitivity
-            var dy = event.values[0] * sensitivity
-            if (abs(dx) < deadzone) dx = 0f
-            if (abs(dy) < deadzone) dy = 0f
-            if (invertX) dx = -dx
-            if (invertY) dy = -dy
-            val w = resources.displayMetrics.widthPixels.toFloat(); val h = resources.displayMetrics.heightPixels.toFloat()
-            val svc = GyropadAccessibilityService.instance
-            if (dx != 0f || dy != 0f) svc?.swipe(w * 0.72f, h * 0.55f, w * (0.72f + dx * 0.008f), h * (0.55f + dy * 0.008f), 55)
+        if (!gyroOn || event.sensor.type != Sensor.TYPE_GYROSCOPE) {
+            return
         }
-        lastAt = now; lastX = event.values[1]; lastY = event.values[0]
+
+        val now = System.currentTimeMillis()
+        if (now - lastGyro < 80) return
+        lastGyro = now
+
+        var dx = event.values[1] * sensitivity
+        var dy = event.values[0] * sensitivity
+
+        if (abs(dx) < deadzone) dx = 0f
+        if (abs(dy) < deadzone) dy = 0f
+
+        if (invertX) dx = -dx
+        if (invertY) dy = -dy
+
+        if (dx == 0f && dy == 0f) return
+
+        val centerX = screenW * 0.78f
+        val centerY = screenH * 0.52f
+
+        val endX = centerX + dx * 65f
+        val endY = centerY + dy * 65f
+
+        GyropadAccessibilityService.instance?.swipe(
+            centerX,
+            centerY,
+            endX.coerceIn(0f, screenW.toFloat()),
+            endY.coerceIn(0f, screenH.toFloat()),
+            70
+        )
     }
+
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onDestroy() { sensorManager.unregisterListener(this); if (::root.isInitialized) try { wm.removeView(root) } catch (_: Exception) {}; super.onDestroy() }
+
+    override fun onDestroy() {
+        sensors.unregisterListener(this)
+
+        views.toList().forEach {
+            try {
+                wm.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+
+        views.clear()
+        super.onDestroy()
+    }
 }
