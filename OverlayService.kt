@@ -60,7 +60,7 @@ class OverlayService : Service(), SensorEventListener {
     )
 
     private val styles = linkedMapOf<String, Style>()
-    private var saved = Snapshot(emptyMap(), emptyMap(), 100)
+    private var saved = Snapshot(emptyMap(), emptyMap(), 100, 100)
 
     private val controlNames = linkedMapOf(
         "lt" to "LT", "lb" to "LB", "rt" to "RT", "rb" to "RB",
