@@ -206,62 +206,80 @@ class OverlayService : Service(), SensorEventListener {
         }
     }
 
-    private fun addButton(key: String, text: String, x: Int, y: Int) {
-        val v = label(key, text)
-        v.setOnClickListener {
-            if (editing) return@setOnClickListener
-            if (key == "edit") {
-                openEditMode()
-            } else if (key == "gyro") {
-                gyroOn = !gyroOn
-                v.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
-                Toast.makeText(this, if (gyroOn) "Gyro enabled" else "Gyro disabled", Toast.LENGTH_SHORT).show()
-            } else {
-                val xy = IntArray(2)
-                v.getLocationOnScreen(xy)
-                val tx = xy[0] + v.width / 2f
-                val ty = xy[1] + v.height / 2f
-                try { wm.removeView(v) } catch (_: Exception) {}
-                handler.postDelayed({
-    val accessibility = GyropadAccessibilityService.instance
+    
+private fun addButton(key: String, text: String, x: Int, y: Int) {
+    val v = label(key, text)
 
-    if (accessibility == null) {
-        Toast.makeText(
-            this,
-            "Accessibility service is not connected!",
-            Toast.LENGTH_LONG
-        ).show()
+    v.setOnClickListener {
+        if (editing) return@setOnClickListener
 
-        val p = layouts[key]
-        if (p != null && !serviceDestroyed) {
-            try { wm.addView(v, p) } catch (_: Exception) {}
-        }
-    } else {
-        val accepted = accessibility.tap(tx, ty)
+        if (key == "edit") {
+            openEditMode()
+        } else if (key == "gyro") {
+            gyroOn = !gyroOn
+            v.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
 
-        if (!accepted) {
             Toast.makeText(
                 this,
-                "Android rejected the tap gesture",
+                if (gyroOn) "Gyro enabled" else "Gyro disabled",
                 Toast.LENGTH_SHORT
             ).show()
-        }
+        } else {
+            val xy = IntArray(2)
+            v.getLocationOnScreen(xy)
 
-        // Restore the button after the simulated gesture finishes.
-        handler.postDelayed({
-            val p = layouts[key]
-            if (p != null && !serviceDestroyed) {
-                try { wm.addView(v, p) } catch (_: Exception) {}
-            }
-        }, 180)
-    }
-}, 75)
-            }
+            val tx = xy[0] + v.width / 2f
+            val ty = xy[1] + v.height / 2f
+
+            try {
+                wm.removeView(v)
+            } catch (_: Exception) {}
+
+            handler.postDelayed({
+                val accessibility = GyropadAccessibilityService.instance
+
+                if (accessibility == null) {
+                    Toast.makeText(
+                        this,
+                        "Accessibility service is not connected!",
+                        Toast.LENGTH_LONG
+                    ).show()
+
+                    val p = layouts[key]
+                    if (p != null && !serviceDestroyed) {
+                        try {
+                            wm.addView(v, p)
+                        } catch (_: Exception) {}
+                    }
+                } else {
+                    val accepted = accessibility.tap(tx, ty)
+
+                    if (!accepted) {
+                        Toast.makeText(
+                            this,
+                            "Android rejected the tap gesture",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+
+                    handler.postDelayed({
+                        val p = layouts[key]
+                        if (p != null && !serviceDestroyed) {
+                            try {
+                                wm.addView(v, p)
+                            } catch (_: Exception) {}
+                        }
+                    }, 180)
+                }
+            }, 75)
         }
-        installDrag(key, v)
-        val d = dp(style(key).sizeDp)
-        add(key, v, x, y, d, d)
     }
+
+    installDrag(key, v)
+
+    val d = dp(style(key).sizeDp)
+    add(key, v, x, y, d, d)
+}
 
     private inner class JoystickView : View(this) {
         private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
