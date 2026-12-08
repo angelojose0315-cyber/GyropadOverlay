@@ -51,8 +51,8 @@ class OverlayService : Service(), SensorEventListener {
     private var aimSensitivitySeek: SeekBar? = null
     private var aimSensitivityValue: TextView? = null
 
-    // While Accessibility injects a gesture, temporarily let the gesture reach
-    // the underlying app instead of being intercepted by Gyropad's windows.
+    // Only overlay windows covering the injected gesture are made non-touchable.
+    // This avoids updating every control window, which caused visible flicker.
     private var gestureInProgress = false
     private val originalOverlayFlags = mutableMapOf<String, Int>()
 
@@ -188,27 +188,68 @@ class OverlayService : Service(), SensorEventListener {
     }
 
     /**
-     * When enabled=false, Gyropad's control windows become non-touchable so
-     * Accessibility's injected gesture can reach the app underneath.
-     * Original flags are retained and restored exactly after the callback.
+     * When enabled=false, only windows intersecting the gesture bounds become
+     * non-touchable. Their original flags are restored after Accessibility
+     * reports completion or cancellation.
      */
-    private fun setOverlayTouchPassthrough(enabled: Boolean) {
+    private fun setOverlayTouchPassthrough(
+        enabled: Boolean,
+        x1: Float = 0f,
+        y1: Float = 0f,
+        x2: Float = x1,
+        y2: Float = y1
+    ) {
+        if (enabled) {
+            // Restore every window changed for the current injected gesture.
+            originalOverlayFlags.toMap().forEach { (key, originalFlags) ->
+                val view = views[key]
+                val params = layouts[key]
+                if (view != null && params != null) {
+                    params.flags = originalFlags
+                    try {
+                        wm.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                        // The window may have been detached during shutdown.
+                    }
+                }
+            }
+            originalOverlayFlags.clear()
+            return
+        }
+
+        val gestureLeft = minOf(x1, x2)
+        val gestureRight = maxOf(x1, x2)
+        val gestureTop = minOf(y1, y2)
+        val gestureBottom = maxOf(y1, y2)
+
         layouts.forEach { (key, params) ->
             val view = views[key] ?: return@forEach
+            if (key in originalOverlayFlags) return@forEach
 
-            if (enabled) {
-                val originalFlags = originalOverlayFlags.remove(key)
-                if (originalFlags != null) params.flags = originalFlags
-            } else if (key !in originalOverlayFlags) {
+            // Overlay windows use TOP|START gravity. Use the laid-out view
+            // dimensions, falling back to the configured window dimensions.
+            val width = if (view.width > 0) view.width else params.width.coerceAtLeast(0)
+            val height = if (view.height > 0) view.height else params.height.coerceAtLeast(0)
+            val left = params.x.toFloat()
+            val top = params.y.toFloat()
+            val right = left + width
+            val bottom = top + height
+
+            val intersects =
+                gestureLeft <= right &&
+                gestureRight >= left &&
+                gestureTop <= bottom &&
+                gestureBottom >= top
+
+            if (intersects) {
                 originalOverlayFlags[key] = params.flags
                 params.flags = params.flags or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            }
-
-            try {
-                wm.updateViewLayout(view, params)
-            } catch (_: Exception) {
-                // A view may already have been detached during service shutdown.
+                try {
+                    wm.updateViewLayout(view, params)
+                } catch (_: Exception) {
+                    // A view may already have been detached.
+                }
             }
         }
     }
@@ -242,7 +283,13 @@ class OverlayService : Service(), SensorEventListener {
         }
 
         gestureInProgress = true
-        setOverlayTouchPassthrough(false)
+        setOverlayTouchPassthrough(
+            enabled = false,
+            x1 = x,
+            y1 = y,
+            x2 = x,
+            y2 = y
+        )
 
         val accepted = try {
             accessibility.tap(x, y) { completed ->
@@ -273,7 +320,13 @@ class OverlayService : Service(), SensorEventListener {
 
         val accessibility = GyropadAccessibilityService.instance ?: return
         gestureInProgress = true
-        setOverlayTouchPassthrough(false)
+        setOverlayTouchPassthrough(
+            enabled = false,
+            x1 = x1,
+            y1 = y1,
+            x2 = x2,
+            y2 = y2
+        )
 
         val accepted = try {
             accessibility.swipe(
