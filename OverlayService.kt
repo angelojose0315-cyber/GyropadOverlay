@@ -254,7 +254,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
                 } else {
                     val accepted = accessibility.tap(tx, ty)
 
-                    if (!accepted) {
+                    if (accepted == false) {
                         Toast.makeText(
                             this,
                             "Android rejected the tap gesture",
