@@ -3,13 +3,9 @@ package com.gyropad.overlay
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
-import android.os.Handler
-import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 
 class GyropadAccessibilityService : AccessibilityService() {
-
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
@@ -23,13 +19,14 @@ class GyropadAccessibilityService : AccessibilityService() {
     ): Boolean {
         val path = Path().apply {
             moveTo(x, y)
-            lineTo(x + 0.1f, y + 0.1f)
         }
 
         val gesture = GestureDescription.Builder()
             .addStroke(
                 GestureDescription.StrokeDescription(
-                    path, 0, durationMs.coerceAtLeast(1L)
+                    path,
+                    0,
+                    durationMs.coerceAtLeast(1L)
                 )
             )
             .build()
@@ -38,18 +35,18 @@ class GyropadAccessibilityService : AccessibilityService() {
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(
-                    gestureDescription: GestureDescription?
+                    gestureDescription: GestureDescription
                 ) {
                     onResult?.invoke(true)
                 }
 
                 override fun onCancelled(
-                    gestureDescription: GestureDescription?
+                    gestureDescription: GestureDescription
                 ) {
                     onResult?.invoke(false)
                 }
             },
-            mainHandler
+            null
         )
     }
 
@@ -69,7 +66,9 @@ class GyropadAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(
                 GestureDescription.StrokeDescription(
-                    path, 0, durationMs.coerceAtLeast(1L)
+                    path,
+                    0,
+                    durationMs.coerceAtLeast(1L)
                 )
             )
             .build()
@@ -78,18 +77,18 @@ class GyropadAccessibilityService : AccessibilityService() {
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(
-                    gestureDescription: GestureDescription?
+                    gestureDescription: GestureDescription
                 ) {
                     onResult?.invoke(true)
                 }
 
                 override fun onCancelled(
-                    gestureDescription: GestureDescription?
+                    gestureDescription: GestureDescription
                 ) {
                     onResult?.invoke(false)
                 }
             },
-            mainHandler
+            null
         )
     }
 
@@ -107,7 +106,6 @@ class GyropadAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
-        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 }
