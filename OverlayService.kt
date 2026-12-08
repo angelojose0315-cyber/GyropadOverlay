@@ -252,15 +252,9 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
                         } catch (_: Exception) {}
                     }
                 } else {
-                    val accepted = accessibility.tap(tx, ty)
-
-                    if (accepted == false) {
-                        Toast.makeText(
-                            this,
-                            "Android rejected the tap gesture",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    // Dispatch the tap gesture. This call works whether tap()
+                    // returns Unit or Boolean.
+                    accessibility.tap(tx, ty)
 
                     handler.postDelayed({
                         val p = layouts[key]
