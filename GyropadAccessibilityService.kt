@@ -18,6 +18,15 @@ class GyropadAccessibilityService : AccessibilityService() {
         .addStroke(
             GestureDescription.StrokeDescription(path, 0, durationMs)
         )
+        .build()
+
+    return dispatchGesture(gesture, null, null)
+}
+
+    val gesture = GestureDescription.Builder()
+        .addStroke(
+            GestureDescription.StrokeDescription(path, 0, durationMs)
+        )
         .build() 
 
     return dispatchGesture(gesture, null, null) 
