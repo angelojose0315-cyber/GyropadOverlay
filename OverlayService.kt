@@ -83,7 +83,7 @@ class OverlayService : Service(), SensorEventListener {
     }
     private fun style(key: String) = styles.getOrPut(key) {
         Style(
-            prefs.getInt("${key}_size", defaultStyle(key).sizeDp).coerceIn(28, 220),
+            prefs.getInt("${key}_size", defaultStyle(key).sizeDp).coerceIn(28, 2000),
             prefs.getInt("${key}_opacity", defaultStyle(key).opacity).coerceIn(5, 100)
         )
     }
@@ -271,7 +271,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
 
     installDrag(key, v)
 
-    val d = dp(style(key).sizeDp)
+    val d = dp(style(key).sizeDp).coerceAtMost(minOf(screenW, screenH).coerceAtLeast(1))
     add(key, v, x, y, d, d)
 }
 
@@ -371,7 +371,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
 
     private fun addJoystick() {
         val v = JoystickView()
-        val d = dp(style("lstick").sizeDp)
+        val d = dp(style("lstick").sizeDp).coerceAtMost(minOf(screenW, screenH).coerceAtLeast(1))
         add("lstick", v, dp(225), screenH - dp(155), d, d)
     }
 
@@ -416,7 +416,9 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
             }
         }
         val s = style(key)
-        add(key, v, screenW - dp(220), screenH / 2 - dp(60), dp(s.sizeDp), dp((s.sizeDp * 0.66f).toInt()))
+        add(key, v, screenW - dp(220), screenH / 2 - dp(60),
+            dp(s.sizeDp).coerceAtMost(screenW.coerceAtLeast(1)),
+            dp((s.sizeDp * 0.66f).toInt()).coerceAtMost(screenH.coerceAtLeast(1)))
     }
 
     private fun buildControls() {
@@ -488,7 +490,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         sizeValue = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f }
         panel.addView(sizeValue)
         sizeSeek = SeekBar(this).apply {
-            max = 192
+            max = 1972 // Size range: 28dp to 2000dp
             setOnSeekBarChangeListener(sliderListener { value ->
                 val old = style(selectedKey)
                 styles[selectedKey] = old.copy(sizeDp = value + 28)
@@ -552,7 +554,8 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         val s = style(selectedKey)
         sizeValue?.text = "Size: ${s.sizeDp} dp"
         alphaValue?.text = "Transparency: ${s.opacity}%"
-        sizeSeek?.let { if (it.progress != s.sizeDp - 28) it.progress = s.sizeDp - 28 }
+        sizeSeek?.let { val targetProgress = (s.sizeDp - 28).coerceIn(0, 972)
+            if (it.progress != targetProgress) it.progress = targetProgress }
         alphaSeek?.let { if (it.progress != s.opacity - 5) it.progress = s.opacity - 5 }
         aimSensitivityValue?.text = "AIM swipe sensitivity: ${aimSensitivity}%"
         aimSensitivitySeek?.let {
@@ -575,8 +578,9 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         val view = views[key] ?: return
         val s = style(key)
         val p = layouts[key] ?: return
-        val width = if (key == "aim") dp(s.sizeDp) else dp(s.sizeDp)
-        val height = if (key == "aim") dp((s.sizeDp * 0.66f).toInt()) else dp(s.sizeDp)
+        val width = dp(s.sizeDp).coerceAtMost(screenW.coerceAtLeast(1))
+        val requestedHeight = if (key == "aim") dp((s.sizeDp * 0.66f).toInt()) else dp(s.sizeDp)
+        val height = requestedHeight.coerceAtMost(screenH.coerceAtLeast(1))
         p.width = width; p.height = height
         if (view !is JoystickView) view.background = backgroundFor(key)
         try { wm.updateViewLayout(view, p) } catch (_: Exception) {}
