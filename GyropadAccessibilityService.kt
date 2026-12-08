@@ -9,6 +9,8 @@ import android.view.accessibility.AccessibilityEvent
 
 class GyropadAccessibilityService : AccessibilityService() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {}
@@ -19,7 +21,6 @@ class GyropadAccessibilityService : AccessibilityService() {
         durationMs: Long = 90L,
         onResult: ((Boolean) -> Unit)? = null
     ): Boolean {
-        // A very short path segment makes the tap stroke explicit to Android.
         val path = Path().apply {
             moveTo(x, y)
             lineTo(x + 0.1f, y + 0.1f)
@@ -27,22 +28,28 @@ class GyropadAccessibilityService : AccessibilityService() {
 
         val gesture = GestureDescription.Builder()
             .addStroke(
-                GestureDescription.StrokeDescription(path, 0, durationMs)
+                GestureDescription.StrokeDescription(
+                    path, 0, durationMs.coerceAtLeast(1L)
+                )
             )
             .build()
 
         return dispatchGesture(
             gesture,
             object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
+                override fun onCompleted(
+                    gestureDescription: GestureDescription?
+                ) {
                     onResult?.invoke(true)
                 }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
+                override fun onCancelled(
+                    gestureDescription: GestureDescription?
+                ) {
                     onResult?.invoke(false)
                 }
             },
-            Handler(Looper.getMainLooper())
+            mainHandler
         )
     }
 
@@ -51,8 +58,9 @@ class GyropadAccessibilityService : AccessibilityService() {
         y1: Float,
         x2: Float,
         y2: Float,
-        durationMs: Long = 120L
-    ) {
+        durationMs: Long = 120L,
+        onResult: ((Boolean) -> Unit)? = null
+    ): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
@@ -60,11 +68,29 @@ class GyropadAccessibilityService : AccessibilityService() {
 
         val gesture = GestureDescription.Builder()
             .addStroke(
-                GestureDescription.StrokeDescription(path, 0, durationMs)
+                GestureDescription.StrokeDescription(
+                    path, 0, durationMs.coerceAtLeast(1L)
+                )
             )
             .build()
 
-        dispatchGesture(gesture, null, null)
+        return dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(
+                    gestureDescription: GestureDescription?
+                ) {
+                    onResult?.invoke(true)
+                }
+
+                override fun onCancelled(
+                    gestureDescription: GestureDescription?
+                ) {
+                    onResult?.invoke(false)
+                }
+            },
+            mainHandler
+        )
     }
 
     companion object {
@@ -78,7 +104,10 @@ class GyropadAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        instance = null
+        if (instance === this) {
+            instance = null
+        }
+        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 }

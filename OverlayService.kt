@@ -51,6 +51,11 @@ class OverlayService : Service(), SensorEventListener {
     private var aimSensitivitySeek: SeekBar? = null
     private var aimSensitivityValue: TextView? = null
 
+    // While Accessibility injects a gesture, temporarily let the gesture reach
+    // the underlying app instead of being intercepted by Gyropad's windows.
+    private var gestureInProgress = false
+    private val originalOverlayFlags = mutableMapOf<String, Int>()
+
     private data class Style(val sizeDp: Int, val opacity: Int)
     private data class Snapshot(
         val styles: Map<String, Style>,
@@ -73,6 +78,7 @@ class OverlayService : Service(), SensorEventListener {
     )
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
     private fun defaultStyle(key: String) = when (key) {
         "aim" -> Style(180, 45)
         "edit" -> Style(76, 65)
@@ -81,6 +87,7 @@ class OverlayService : Service(), SensorEventListener {
         "lstick" -> Style(112, 55)
         else -> Style(54, 60)
     }
+
     private fun style(key: String) = styles.getOrPut(key) {
         Style(
             prefs.getInt("${key}_size", defaultStyle(key).sizeDp).coerceIn(28, 2000),
@@ -135,7 +142,9 @@ class OverlayService : Service(), SensorEventListener {
             layouts[key]?.let { p ->
                 p.x = xy.first
                 p.y = xy.second
-                views[key]?.let { v -> try { wm.updateViewLayout(v, p) } catch (_: Exception) {} }
+                views[key]?.let { v ->
+                    try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
+                }
             }
         }
         styles.keys.toList().forEach { updateControlStyle(it) }
@@ -178,6 +187,107 @@ class OverlayService : Service(), SensorEventListener {
         updateControlStyle(key)
     }
 
+    /**
+     * When enabled=false, Gyropad's control windows become non-touchable so
+     * Accessibility's injected gesture can reach the app underneath.
+     * Original flags are retained and restored exactly after the callback.
+     */
+    private fun setOverlayTouchPassthrough(enabled: Boolean) {
+        layouts.forEach { (key, params) ->
+            val view = views[key] ?: return@forEach
+
+            if (enabled) {
+                val originalFlags = originalOverlayFlags.remove(key)
+                if (originalFlags != null) params.flags = originalFlags
+            } else if (key !in originalOverlayFlags) {
+                originalOverlayFlags[key] = params.flags
+                params.flags = params.flags or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+
+            try {
+                wm.updateViewLayout(view, params)
+            } catch (_: Exception) {
+                // A view may already have been detached during service shutdown.
+            }
+        }
+    }
+
+    private fun finishInjectedGesture(success: Boolean) {
+        handler.post {
+            if (serviceDestroyed) return@post
+            setOverlayTouchPassthrough(true)
+            gestureInProgress = false
+            if (!success) {
+                Toast.makeText(
+                    this,
+                    "Android cancelled the simulated gesture",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun dispatchTapThrough(x: Float, y: Float) {
+        if (gestureInProgress || serviceDestroyed) return
+
+        val accessibility = GyropadAccessibilityService.instance
+        if (accessibility == null) {
+            Toast.makeText(
+                this,
+                "Accessibility service is not connected!",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        gestureInProgress = true
+        setOverlayTouchPassthrough(false)
+
+        val accepted = try {
+            accessibility.tap(x, y) { completed ->
+                finishInjectedGesture(completed)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!accepted) {
+            finishInjectedGesture(false)
+            Toast.makeText(
+                this,
+                "Android rejected the tap gesture",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun dispatchSwipeThrough(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long
+    ) {
+        if (gestureInProgress || serviceDestroyed) return
+
+        val accessibility = GyropadAccessibilityService.instance ?: return
+        gestureInProgress = true
+        setOverlayTouchPassthrough(false)
+
+        val accepted = try {
+            accessibility.swipe(
+                x1, y1, x2, y2, durationMs
+            ) { completed ->
+                finishInjectedGesture(completed)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!accepted) finishInjectedGesture(false)
+    }
+
     private fun installDrag(key: String, view: View) {
         var downX = 0f
         var downY = 0f
@@ -195,8 +305,10 @@ class OverlayService : Service(), SensorEventListener {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    p.x = (originX + (event.rawX - downX).toInt()).coerceIn(0, (screenW - v.width).coerceAtLeast(0))
-                    p.y = (originY + (event.rawY - downY).toInt()).coerceIn(0, (screenH - v.height).coerceAtLeast(0))
+                    p.x = (originX + (event.rawX - downX).toInt())
+                        .coerceIn(0, (screenW - v.width).coerceAtLeast(0))
+                    p.y = (originY + (event.rawY - downY).toInt())
+                        .coerceIn(0, (screenH - v.height).coerceAtLeast(0))
                     try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
                     true
                 }
@@ -206,74 +318,39 @@ class OverlayService : Service(), SensorEventListener {
         }
     }
 
-    
-private fun addButton(key: String, text: String, x: Int, y: Int) {
-    val v = label(key, text)
+    private fun addButton(key: String, text: String, x: Int, y: Int) {
+        val v = label(key, text)
 
-    v.setOnClickListener {
-        if (editing) return@setOnClickListener
+        v.setOnClickListener {
+            if (editing || gestureInProgress) return@setOnClickListener
 
-        if (key == "edit") {
-            openEditMode()
-        } else if (key == "gyro") {
-            gyroOn = !gyroOn
-            v.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
-
-            Toast.makeText(
-                this,
-                if (gyroOn) "Gyro enabled" else "Gyro disabled",
-                Toast.LENGTH_SHORT
-            ).show()
-        } else {
-            val xy = IntArray(2)
-            v.getLocationOnScreen(xy)
-
-            val tx = xy[0] + v.width / 2f
-            val ty = xy[1] + v.height / 2f
-
-            try {
-                wm.removeView(v)
-            } catch (_: Exception) {}
-
-            handler.postDelayed({
-                val accessibility = GyropadAccessibilityService.instance
-
-                if (accessibility == null) {
+            when (key) {
+                "edit" -> openEditMode()
+                "gyro" -> {
+                    gyroOn = !gyroOn
+                    v.text = if (gyroOn) "GYRO: ON" else "GYRO: OFF"
                     Toast.makeText(
                         this,
-                        "Accessibility service is not connected!",
-                        Toast.LENGTH_LONG
+                        if (gyroOn) "Gyro enabled" else "Gyro disabled",
+                        Toast.LENGTH_SHORT
                     ).show()
-
-                    val p = layouts[key]
-                    if (p != null && !serviceDestroyed) {
-                        try {
-                            wm.addView(v, p)
-                        } catch (_: Exception) {}
-                    }
-                } else {
-                    // Dispatch the tap gesture. This call works whether tap()
-                    // returns Unit or Boolean.
-                    accessibility.tap(tx, ty)
-
-                    handler.postDelayed({
-                        val p = layouts[key]
-                        if (p != null && !serviceDestroyed) {
-                            try {
-                                wm.addView(v, p)
-                            } catch (_: Exception) {}
-                        }
-                    }, 180)
                 }
-            }, 75)
+                else -> {
+                    val xy = IntArray(2)
+                    v.getLocationOnScreen(xy)
+                    val tx = xy[0] + v.width / 2f
+                    val ty = xy[1] + v.height / 2f
+                    dispatchTapThrough(tx, ty)
+                }
+            }
         }
+
+        installDrag(key, v)
+
+        val d = dp(style(key).sizeDp)
+            .coerceAtMost(minOf(screenW, screenH).coerceAtLeast(1))
+        add(key, v, x, y, d, d)
     }
-
-    installDrag(key, v)
-
-    val d = dp(style(key).sizeDp).coerceAtMost(minOf(screenW, screenH).coerceAtLeast(1))
-    add(key, v, x, y, d, d)
-}
 
     private inner class JoystickView : View(this) {
         private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -301,7 +378,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val radius = (minOf(width, height) * 0.43f)
+            val radius = minOf(width, height) * 0.43f
             canvas.drawCircle(cx, cy, radius, basePaint)
             canvas.drawCircle(cx, cy, radius, ringPaint)
             val kx = if (dragging) knobX else cx
@@ -314,22 +391,28 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
             if (editing) {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        downX = event.rawX; downY = event.rawY
-                        originX = p.x; originY = p.y
+                        downX = event.rawX
+                        downY = event.rawY
+                        originX = p.x
+                        originY = p.y
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        p.x = (originX + (event.rawX - downX).toInt()).coerceIn(0, (screenW - width).coerceAtLeast(0))
-                        p.y = (originY + (event.rawY - downY).toInt()).coerceIn(0, (screenH - height).coerceAtLeast(0))
+                        p.x = (originX + (event.rawX - downX).toInt())
+                            .coerceIn(0, (screenW - width).coerceAtLeast(0))
+                        p.y = (originY + (event.rawY - downY).toInt())
+                            .coerceIn(0, (screenH - height).coerceAtLeast(0))
                         try { wm.updateViewLayout(this, p) } catch (_: Exception) {}
                         return true
                     }
                     else -> return true
                 }
             }
+
             val cx = width / 2f
             val cy = height / 2f
             val maxR = minOf(width, height) * 0.34f
+
             when (event.action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                     dragging = true
@@ -346,21 +429,24 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (dragging) {
+                    if (dragging && maxR > 0f) {
                         val dx = knobX - cx
                         val dy = knobY - cy
                         val nx = dx / maxR
                         val ny = dy / maxR
                         val startX = p.x + cx
                         val startY = p.y + cy
-                        val endX = (startX + nx * dp(95)).coerceIn(0f, screenW.toFloat())
-                        val endY = (startY + ny * dp(95)).coerceIn(0f, screenH.toFloat())
+                        val endX = (startX + nx * dp(95))
+                            .coerceIn(0f, screenW.toFloat())
+                        val endY = (startY + ny * dp(95))
+                            .coerceIn(0f, screenH.toFloat())
                         if (abs(nx) > 0.12f || abs(ny) > 0.12f) {
-                            GyropadAccessibilityService.instance?.swipe(startX, startY, endX, endY, 180)
+                            dispatchSwipeThrough(startX, startY, endX, endY, 180)
                         }
                     }
                     dragging = false
-                    knobX = cx; knobY = cy
+                    knobX = cx
+                    knobY = cy
                     invalidate()
                     return true
                 }
@@ -371,7 +457,8 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
 
     private fun addJoystick() {
         val v = JoystickView()
-        val d = dp(style("lstick").sizeDp).coerceAtMost(minOf(screenW, screenH).coerceAtLeast(1))
+        val d = dp(style("lstick").sizeDp)
+            .coerceAtMost(minOf(screenW, screenH).coerceAtLeast(1))
         add("lstick", v, dp(225), screenH - dp(155), d, d)
     }
 
@@ -384,18 +471,23 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         var dragDownY = 0f
         var dragOriginX = 0
         var dragOriginY = 0
+
         v.setOnTouchListener { _, e ->
             if (editing) {
                 val p = layouts[key] ?: return@setOnTouchListener true
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        dragDownX = e.rawX; dragDownY = e.rawY
-                        dragOriginX = p.x; dragOriginY = p.y
+                        dragDownX = e.rawX
+                        dragDownY = e.rawY
+                        dragOriginX = p.x
+                        dragOriginY = p.y
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        p.x = (dragOriginX + (e.rawX - dragDownX).toInt()).coerceIn(0, (screenW - v.width).coerceAtLeast(0))
-                        p.y = (dragOriginY + (e.rawY - dragDownY).toInt()).coerceIn(0, (screenH - v.height).coerceAtLeast(0))
+                        p.x = (dragOriginX + (e.rawX - dragDownX).toInt())
+                            .coerceIn(0, (screenW - v.width).coerceAtLeast(0))
+                        p.y = (dragOriginY + (e.rawY - dragDownY).toInt())
+                            .coerceIn(0, (screenH - v.height).coerceAtLeast(0))
                         try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
                         true
                     }
@@ -403,22 +495,32 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
                 }
             } else {
                 when (e.action) {
-                    MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; true }
+                    MotionEvent.ACTION_DOWN -> {
+                        sx = e.rawX
+                        sy = e.rawY
+                        true
+                    }
                     MotionEvent.ACTION_UP -> {
                         val factor = aimSensitivity / 100f
-                        val endX = (sx + (e.rawX - sx) * factor).coerceIn(0f, screenW.toFloat())
-                        val endY = (sy + (e.rawY - sy) * factor).coerceIn(0f, screenH.toFloat())
-                        GyropadAccessibilityService.instance?.swipe(sx, sy, endX, endY, 130)
+                        val endX = (sx + (e.rawX - sx) * factor)
+                            .coerceIn(0f, screenW.toFloat())
+                        val endY = (sy + (e.rawY - sy) * factor)
+                            .coerceIn(0f, screenH.toFloat())
+                        dispatchSwipeThrough(sx, sy, endX, endY, 130)
                         true
                     }
                     else -> true
                 }
             }
         }
+
         val s = style(key)
-        add(key, v, screenW - dp(220), screenH / 2 - dp(60),
+        add(
+            key, v,
+            screenW - dp(220), screenH / 2 - dp(60),
             dp(s.sizeDp).coerceAtMost(screenW.coerceAtLeast(1)),
-            dp((s.sizeDp * 0.66f).toInt()).coerceAtMost(screenH.coerceAtLeast(1)))
+            dp((s.sizeDp * 0.66f).toInt()).coerceAtMost(screenH.coerceAtLeast(1))
+        )
     }
 
     private fun buildControls() {
@@ -448,7 +550,11 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
     private fun openEditMode() {
         editing = true
         showEditPanel()
-        Toast.makeText(this, "Select a control, then drag it or adjust its settings", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            "Select a control, then drag it or adjust its settings",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun closeEditMode() {
@@ -458,6 +564,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
 
     private fun showEditPanel() {
         if (editPanel != null) return
+
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -466,31 +573,47 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
                 cornerRadius = dp(14).toFloat()
             }
         }
+
         val heading = TextView(this).apply {
             text = "CUSTOMIZE EACH CONTROL"
-            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
         }
         panel.addView(heading)
+
         val scroll = HorizontalScrollView(this)
-        val choices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val choices = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
         controlNames.forEach { (key, name) ->
-            choices.addView(panelButton(name) {
-                selectedKey = key
-                updateEditorSliders()
-            }, LinearLayout.LayoutParams(dp(104), dp(42)))
+            choices.addView(
+                panelButton(name) {
+                    selectedKey = key
+                    updateEditorSliders()
+                },
+                LinearLayout.LayoutParams(dp(104), dp(42))
+            )
         }
         scroll.addView(choices)
         panel.addView(scroll)
+
         val selected = TextView(this).apply {
             tag = "selected_label"
-            setTextColor(Color.WHITE); textSize = 12f
+            setTextColor(Color.WHITE)
+            textSize = 12f
             text = "Selected: ${controlNames[selectedKey]}"
         }
         panel.addView(selected)
-        sizeValue = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f }
+
+        sizeValue = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+        }
         panel.addView(sizeValue)
+
         sizeSeek = SeekBar(this).apply {
-            max = 1972 // Size range: 28dp to 2000dp
+            max = 1972 // 28dp through 2000dp
             setOnSeekBarChangeListener(sliderListener { value ->
                 val old = style(selectedKey)
                 styles[selectedKey] = old.copy(sizeDp = value + 28)
@@ -499,8 +622,13 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
             })
         }
         panel.addView(sizeSeek)
-        alphaValue = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f }
+
+        alphaValue = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+        }
         panel.addView(alphaValue)
+
         alphaSeek = SeekBar(this).apply {
             max = 95
             setOnSeekBarChangeListener(sliderListener { value ->
@@ -517,6 +645,7 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
             textSize = 12f
         }
         panel.addView(aimSensitivityValue)
+
         aimSensitivitySeek = SeekBar(this).apply {
             max = 275
             setOnSeekBarChangeListener(sliderListener { value ->
@@ -526,24 +655,40 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         }
         panel.addView(aimSensitivitySeek)
 
-        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        buttons.addView(panelButton("SAVE") { persist(); closeEditMode() }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        buttons.addView(panelButton("CANCEL") { restore(saved); closeEditMode() }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        buttons.addView(
+            panelButton("SAVE") { persist(); closeEditMode() },
+            LinearLayout.LayoutParams(0, dp(44), 1f)
+        )
+        buttons.addView(
+            panelButton("CANCEL") { restore(saved); closeEditMode() },
+            LinearLayout.LayoutParams(0, dp(44), 1f)
+        )
         panel.addView(buttons)
+
         editPanel = panel
         val p = WindowManager.LayoutParams(
             dp(310), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.CENTER }
+        ).apply {
+            gravity = Gravity.CENTER
+        }
         wm.addView(panel, p)
         updateEditorSliders()
     }
 
     private fun sliderListener(changed: (Int) -> Unit) =
         object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+            override fun onProgressChanged(
+                bar: SeekBar?,
+                progress: Int,
+                fromUser: Boolean
+            ) {
                 if (fromUser) changed(progress)
             }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
@@ -554,15 +699,25 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         val s = style(selectedKey)
         sizeValue?.text = "Size: ${s.sizeDp} dp"
         alphaValue?.text = "Transparency: ${s.opacity}%"
-        sizeSeek?.let { val targetProgress = (s.sizeDp - 28).coerceIn(0, 972)
-            if (it.progress != targetProgress) it.progress = targetProgress }
-        alphaSeek?.let { if (it.progress != s.opacity - 5) it.progress = s.opacity - 5 }
+
+        sizeSeek?.let {
+            val targetProgress = (s.sizeDp - 28).coerceIn(0, 1972)
+            if (it.progress != targetProgress) it.progress = targetProgress
+        }
+        alphaSeek?.let {
+            if (it.progress != s.opacity - 5) it.progress = s.opacity - 5
+        }
+
         aimSensitivityValue?.text = "AIM swipe sensitivity: ${aimSensitivity}%"
         aimSensitivitySeek?.let {
-            if (it.progress != aimSensitivity - 25) it.progress = aimSensitivity - 25
+            if (it.progress != aimSensitivity - 25) {
+                it.progress = aimSensitivity - 25
+            }
         }
+
         (editPanel as? LinearLayout)?.let { root ->
-            findSelectedLabel(root)?.text = "Selected: ${controlNames[selectedKey]}"
+            findSelectedLabel(root)?.text =
+                "Selected: ${controlNames[selectedKey]}"
         }
     }
 
@@ -579,9 +734,11 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         val s = style(key)
         val p = layouts[key] ?: return
         val width = dp(s.sizeDp).coerceAtMost(screenW.coerceAtLeast(1))
-        val requestedHeight = if (key == "aim") dp((s.sizeDp * 0.66f).toInt()) else dp(s.sizeDp)
+        val requestedHeight =
+            if (key == "aim") dp((s.sizeDp * 0.66f).toInt()) else dp(s.sizeDp)
         val height = requestedHeight.coerceAtMost(screenH.coerceAtLeast(1))
-        p.width = width; p.height = height
+        p.width = width
+        p.height = height
         if (view !is JoystickView) view.background = backgroundFor(key)
         try { wm.updateViewLayout(view, p) } catch (_: Exception) {}
         view.invalidate()
@@ -602,10 +759,16 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         }
 
     private fun removeEditPanel() {
-        editPanel?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        editPanel?.let {
+            try { wm.removeView(it) } catch (_: Exception) {}
+        }
         editPanel = null
-        sizeSeek = null; alphaSeek = null; sizeValue = null; alphaValue = null
-        aimSensitivitySeek = null; aimSensitivityValue = null
+        sizeSeek = null
+        alphaSeek = null
+        sizeValue = null
+        alphaValue = null
+        aimSensitivitySeek = null
+        aimSensitivityValue = null
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -613,16 +776,20 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
         val now = System.currentTimeMillis()
         if (now - lastGyro < 80) return
         lastGyro = now
+
         var dx = event.values[1]
         var dy = event.values[0]
         if (abs(dx) < 0.08f) dx = 0f
         if (abs(dy) < 0.08f) dy = 0f
+
         val factor = sensitivity / 100f
         val cx = screenW * 0.78f
         val cy = screenH * 0.52f
+
         if (dx != 0f || dy != 0f) {
-            GyropadAccessibilityService.instance?.swipe(
-                cx, cy,
+            dispatchSwipeThrough(
+                cx,
+                cy,
                 (cx + dx * 65f * factor).coerceIn(0f, screenW.toFloat()),
                 (cy + dy * 65f * factor).coerceIn(0f, screenH.toFloat()),
                 70
@@ -631,14 +798,20 @@ private fun addButton(key: String, text: String, x: Int, y: Int) {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         serviceDestroyed = true
+        handler.removeCallbacksAndMessages(null)
         sensors.unregisterListener(this)
+        originalOverlayFlags.clear()
         removeEditPanel()
-        views.values.toList().forEach { try { wm.removeView(it) } catch (_: Exception) {} }
-        views.clear(); layouts.clear()
+        views.values.toList().forEach {
+            try { wm.removeView(it) } catch (_: Exception) {}
+        }
+        views.clear()
+        layouts.clear()
         super.onDestroy()
     }
 }
